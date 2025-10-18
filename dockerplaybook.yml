@@ -1,0 +1,153 @@
+---
+- name: "Building Flask Docker Image And Pushing Image To DockerHub"
+  hosts: build
+  become: true
+  collections:
+    - community.docker
+  vars_files:
+    - dockerhub.yaml
+  vars:
+    repo_url: "https://github.com/indusobhanaaaa/Docker-flask-app"
+    packages:
+      - git
+      - docker
+      - python3-pip
+    image:
+      repository: "indudevops"
+      name: "flask-ansible-project1"
+
+  tasks:
+
+    - name: "Installing Packages"
+      yum:
+        name: "{{ packages }}"
+        state: present
+
+    - name: "Adding ec2-user to Docker group"
+      user:
+        name: "ec2-user"
+        groups:
+          - "docker"
+        append: yes
+
+    - name: "Starting/Enabling Docker Engine"
+      service:
+        name: "docker"
+        state: started
+        enabled: true
+
+    - name: "Install Docker SDK for Python"
+      pip:
+        name: docker-py
+        state: present
+
+    - name: "Clone Github Repository {{ repo_url }}"
+      git:
+        repo: "{{ repo_url }}"
+        dest: "/var/flask-app-repo"
+        version: "master"
+      register: repository_status
+
+    - name: "Build and tag docker image"
+      when: repository_status.changed
+      community.docker.docker_image:
+        name: "{{ image.repository }}/{{ image.name }}"
+        source: build
+        build:
+          path: "/var/flask-app-repo/"
+        force_tag: true
+        tag: "{{ item }}"
+      loop:
+        - "latest"
+        - "{{ repository_status.after }}"
+
+    - name: "Login Into DockerHub"
+      #when: repository_status.changed
+      community.docker.docker_login:
+        username: "{{ dockerhub_username }}"
+        password: "{{ dockerhub_password }}"
+
+    - name: "Pushing Docker Image To DockerHub"
+      #when: repository_status.changed
+      community.docker.docker_image:
+        name: "{{ image.repository }}/{{ image.name }}"
+        source: local
+        tag: "{{ item }}"
+        push: true
+      loop:
+        - "latest"
+        - "{{ repository_status.after }}"
+
+    - name: "Deleting Local Docker Image"
+      #when: repository_status.changed
+      community.docker.docker_image:
+        name: "{{ image.repository }}/{{ image.name }}"
+        source: local
+        tag: "{{ item }}"
+        state: present
+      loop:
+        - "latest"
+        - "{{ repository_status.after }}"
+
+    - name: "Log out of DockerHub"
+      #when: repository_status.changed
+      community.docker.docker_login:
+        state: absent
+
+
+- name: "Deploying Docker Image"
+  hosts: deploy
+  become: true
+  collections:
+    - community.docker
+  vars:
+    packages:
+      - docker
+      - python3-pip
+    image:
+      repository: "indudevops"
+      name: "flask-ansible-project1"
+
+  tasks:
+
+    - name: "Installing Packages"
+      yum:
+        name: "{{ packages }}"
+        state: present
+
+    - name: "Adding ec2-user to Docker group"
+      user:
+        name: "ec2-user"
+        groups:
+          - "docker"
+        append: yes
+
+    - name: "Starting/Enabling Docker Engine"
+      service:
+        name: "docker"
+        state: started
+        enabled: true
+
+    - name: "Install Docker SDK for Python"
+      pip:
+        name: docker-py
+        state: present
+
+    - name: "Pulling Latest Image {{ image.repository }}/{{ image.name }} "
+      community.docker.docker_image:
+        name: "{{ image.repository }}/{{ image.name }}"
+        tag: latest
+        source: pull
+        force_source: true
+      register: image_status
+
+    - name:  "Creating Container From {{ image.repository }}/{{ image.name }} image "
+      when: image_status.changed           
+      community.docker.docker_container:
+        name: flaskapp
+        image: "{{ image.repository }}/{{ image.name }}:latest"
+        state: started
+        restart_policy: always
+        recreate: yes
+        published_ports:
+          - "80:5000"
